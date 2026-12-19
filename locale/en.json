@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Config Workbench",
+    "description": "Manage native DSH options that are not yet exposed in the GUI. Known controls cover Agent Teams defaults; optional experimental cards tune full-text session indexing, Node execution, and DeepSeek Search through the native configuration service.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}

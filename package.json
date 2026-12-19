@@ -1,0 +1,63 @@
+{
+  "name": "dsh-config-workbench",
+  "version": "0.2.0",
+  "description": "A native DSH settings workbench for known Agent Teams options plus opted-in experimental controls for session indexing, Node execution, and DeepSeek Search.",
+  "license": "MIT",
+  "author": "wioaa",
+  "homepage": "https://github.com/wioaa/dsh-config-workbench#readme",
+  "bugs": {
+    "url": "https://github.com/wioaa/dsh-config-workbench/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wioaa/dsh-config-workbench.git"
+  },
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs/DETAIL.md",
+    "docs/DETAIL.en.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/host.test.mjs test/client.test.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "settings",
+    "configuration",
+    "agent-teams",
+    "experimental"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
