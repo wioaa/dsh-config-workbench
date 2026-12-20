@@ -1,6 +1,6 @@
 {
   "name": "dsh-config-workbench",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A native DSH settings workbench for known Agent Teams options plus opted-in experimental controls for session indexing, Node execution, and DeepSeek Search.",
   "license": "MIT",
   "author": "wioaa",

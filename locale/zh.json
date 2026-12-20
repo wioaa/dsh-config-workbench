@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "配置工坊",
-    "description": "在设置里管理 DSH 原生但未开放界面的配置。已知区管理智能体团队默认启用与最大并发任务数；可选实验区提供会话全文索引、Node 执行模式及 DeepSeek Search 调优，由原生配置服务校验并应用。",
+    "description": "在设置里管理 DSH 原生但未开放界面的配置。已知区管理智能体团队默认启用与任务板最大任务数；可选实验区提供会话全文索引、Node 执行模式及 DeepSeek Search 调优，由原生配置服务校验并应用。",
     "detail": "docs/DETAIL.md"
   }
 }

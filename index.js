@@ -278,6 +278,114 @@ export async function saveExperimentalSettings(editor, input) {
   return { ok: true, state, item };
 }
 
+function teamDefaultDesired(ctx) {
+  try {
+    const state = publicState(serviceOf(ctx, 'configEditor'));
+    return state.known.available ? state.known.values.defaultEnabled : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createTeamDefaultGuard(ctx) {
+  function services() {
+    const teams = serviceOf(ctx, 'agentTeams');
+    const agents = serviceOf(ctx, 'agents');
+    if (!teams || typeof teams.setEnabled !== 'function' || typeof teams.projection?.stateOf !== 'function') return null;
+    if (!agents || typeof agents.turnBoundaryOf !== 'function' || typeof agents.list !== 'function') return null;
+    return { teams, agents };
+  }
+
+  function isReusableBlank(available, agent) {
+    if (!agent?.session || agent.session.header?.origin === 'subagent') return false;
+    try {
+      const boundary = available.agents.turnBoundaryOf(agent.session);
+      return boundary?.openTurnStartSeq === null && boundary.lastTurn === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function readMode(teams, agent) {
+    try {
+      const state = teams.projection.stateOf(agent.session);
+      return state && typeof state === 'object' ? state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function hasTasks(state) {
+    const tasks = state.tasks;
+    if (Array.isArray(tasks)) return tasks.length > 0;
+    return typeof tasks?.size === 'number' && tasks.size > 0;
+  }
+
+  async function onCreated(event) {
+    const agent = event?.agent;
+    if (event?.source !== 'startup' && event?.source !== 'resume') return;
+    if (teamDefaultDesired(ctx) !== true) return;
+    const available = services();
+    if (available === null || !isReusableBlank(available, agent)) return;
+    const state = readMode(available.teams, agent);
+    if (state === null || state.enabled !== undefined || hasTasks(state)) return;
+    try {
+      await available.teams.setEnabled(agent, true, event.signal);
+    } catch (error) {
+      log(ctx, 'warn', `未能为空白对话同步智能体团队默认值：${errorDetail(error)}`);
+    }
+  }
+
+  async function syncLive(desired = teamDefaultDesired(ctx)) {
+    const report = { applied: 0, failed: 0, unavailable: false };
+    if (typeof desired !== 'boolean') {
+      report.unavailable = true;
+      return report;
+    }
+    const available = services();
+    if (available === null) {
+      report.unavailable = true;
+      return report;
+    }
+    if (!desired) return report;
+    let live;
+    try {
+      live = Array.from(available.agents.list());
+    } catch (error) {
+      report.failed += 1;
+      log(ctx, 'warn', `未能读取当前对话来同步智能体团队默认值：${errorDetail(error)}`);
+      return report;
+    }
+    for (const agent of live) {
+      if (!isReusableBlank(available, agent)) continue;
+      const state = readMode(available.teams, agent);
+      if (state === null || state.enabled !== undefined || hasTasks(state)) continue;
+      try {
+        await available.teams.setEnabled(agent, true);
+        report.applied += 1;
+      } catch (error) {
+        report.failed += 1;
+        log(ctx, 'warn', `未能为可复用的空白对话同步智能体团队模式：${errorDetail(error)}`);
+      }
+    }
+    if (report.applied > 0) log(ctx, 'info', `已为 ${report.applied} 个可复用的空白对话同步智能体团队模式。`);
+    return report;
+  }
+
+  return { onCreated, syncLive };
+}
+
+const TEAM_GUARDS = new WeakMap();
+
+function teamGuardFor(ctx) {
+  let guard = TEAM_GUARDS.get(ctx);
+  if (guard === undefined) {
+    guard = createTeamDefaultGuard(ctx);
+    TEAM_GUARDS.set(ctx, guard);
+  }
+  return guard;
+}
+
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
     status,
@@ -338,6 +446,7 @@ async function readJson(request) {
 }
 
 export function createRoutes(ctx) {
+  const teamGuard = teamGuardFor(ctx);
   async function updateRoute(request, mode) {
     let body;
     try {
@@ -351,8 +460,9 @@ export function createRoutes(ctx) {
       : await saveExperimentalSettings(serviceOf(ctx, 'configEditor'), body.value);
     if (result.ok) {
       log(ctx, 'info', mode === 'known'
-        ? '已保存原生智能体团队配置，之后新建的根对话将使用新默认值。'
+        ? '已保存原生智能体团队配置，新的根对话将使用新默认值。'
         : '已保存一项实验性原生配置，原生插件将按所选模式重新加载。');
+      if (mode === 'known') await teamGuard.syncLive(result.state.known.values.defaultEnabled);
       return ok(mode === 'known' ? { state: result.state } : { item: result.item, state: result.state });
     }
     log(ctx, 'warn', `未能保存原生配置（${result.error.code}）：${result.error.message}`);
@@ -419,6 +529,11 @@ export function installRoutes(ctx, connection, routes = createRoutes(ctx)) {
 }
 
 export function apply(ctx) {
+  const teamGuard = teamGuardFor(ctx);
+  if (typeof ctx.on === 'function') {
+    ctx.on('agent/created', event => teamGuard.onCreated(event));
+  }
+  void teamGuard.syncLive().catch(error => log(ctx, 'warn', `智能体团队默认值同步失败：${errorDetail(error)}`));
   const connection = serviceOf(ctx, 'connection') ?? ctx.connection;
   if (!connection || typeof connection.fetch?.register !== 'function') {
     log(ctx, 'warn', '宿主未提供 connection.fetch.register，配置工坊的设置页无法连接。');

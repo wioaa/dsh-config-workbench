@@ -10,6 +10,7 @@ import {
   saveSettings,
   saveExperimentalSettings,
   installRoutes,
+  createTeamDefaultGuard,
 } from '../index.js';
 
 const TARGETS = {
@@ -68,14 +69,20 @@ function rawConfig(rows, id) {
   return rows.find(row => row.options.id === id).options.config;
 }
 
-function fakeContext(editor, connection) {
+function fakeContext(editor, connection, services = {}) {
   const context = {
     connection,
     loggerRecords: [],
+    listeners: new Map(),
     get(serviceName) {
+      if (Object.hasOwn(services, serviceName)) return services[serviceName];
       if (serviceName === 'configEditor') return editor;
       if (serviceName === 'connection') return connection;
       return undefined;
+    },
+    on(eventName, listener) {
+      context.listeners.set(eventName, listener);
+      return () => context.listeners.delete(eventName);
     },
     logger(namespace) {
       return {
@@ -105,6 +112,49 @@ function fakeConnection() {
     },
   };
   return connection;
+}
+
+function fakeTeamRuntime(defaultEnabled, definitions = []) {
+  const { editor } = fakeEditor({ 'agent-team': { defaultEnabled, maxTasks: 256 } });
+  const states = new Map();
+  const boundaries = new Map();
+  const agents = [];
+  const calls = [];
+  const failing = new Set();
+  function addAgent(id, options = {}) {
+    const session = { id, header: { origin: options.origin ?? 'root' } };
+    const agent = { id, session };
+    agents.push(agent);
+    states.set(session, options.state ?? { enabled: undefined, tasks: [] });
+    boundaries.set(session, options.boundary ?? { openTurnStartSeq: null, lastTurn: 0 });
+    if (options.fail) failing.add(id);
+    return agent;
+  }
+  for (const [id, options] of definitions) addAgent(id, options);
+  const teams = {
+    projection: {
+      stateOf(session) {
+        return states.get(session) ?? null;
+      },
+    },
+    async setEnabled(agent, enabled, signal) {
+      calls.push({ id: agent.id, enabled, signal });
+      if (failing.has(agent.id)) throw new Error(`native write refused for ${agent.id}`);
+      const state = states.get(agent.session);
+      if (!state) throw new Error('unknown agent');
+      state.enabled = enabled;
+    },
+  };
+  const registry = {
+    list() {
+      return agents.slice();
+    },
+    turnBoundaryOf(session) {
+      return boundaries.get(session);
+    },
+  };
+  const ctx = fakeContext(editor, undefined, { configEditor: editor, agentTeams: teams, agents: registry });
+  return { ctx, editor, teams, registry, states, calls, addAgent, failing };
 }
 
 function registeredRoutes(ctx) {
@@ -583,4 +633,116 @@ test('same-origin POST requests without Origin but with same-origin site metadat
   assert.equal(editor.editCalls, 2);
   assert.equal(rawConfig(rows, 'agent-team').maxTasks, 9);
   assert.equal(rawConfig(rows, 'web-deepseek-api').count, 18);
+});
+
+test('team default sync fills only reusable blank roots without a saved choice', async () => {
+  const runtime = fakeTeamRuntime(true, [
+    ['unselected', { state: { enabled: undefined, tasks: [] } }],
+    ['broken', { state: { enabled: undefined, tasks: [] }, fail: true }],
+    ['another-unselected', { state: { tasks: [] } }],
+    ['explicit-off', { state: { enabled: false, tasks: [] } }],
+    ['already-on', { state: { enabled: true, tasks: [] } }],
+    ['has-task', { state: { enabled: undefined, tasks: [{ id: 't1' }] } }],
+    ['started', { boundary: { openTurnStartSeq: 4, lastTurn: 1 } }],
+    ['between-turns', { boundary: { openTurnStartSeq: null, lastTurn: 2 } }],
+    ['helper', { origin: 'subagent' }],
+  ]);
+  const guard = createTeamDefaultGuard(runtime.ctx);
+  const report = await guard.syncLive();
+  assert.deepEqual(report, { applied: 2, failed: 1, unavailable: false });
+  assert.deepEqual(runtime.calls.map(call => [call.id, call.enabled]), [['unselected', true], ['broken', true], ['another-unselected', true]]);
+  assert.equal(runtime.states.get(runtime.registry.list()[0].session).enabled, true);
+  assert.equal(runtime.states.get(runtime.registry.list()[2].session).enabled, true);
+  assert.equal(runtime.states.get(runtime.registry.list()[1].session).enabled, undefined);
+  assert.equal(runtime.states.get(runtime.registry.list()[3].session).enabled, false);
+  assert.equal(runtime.states.get(runtime.registry.list()[5].session).enabled, undefined);
+  assert.equal(runtime.states.get(runtime.registry.list()[6].session).enabled, undefined);
+  assert.equal(runtime.states.get(runtime.registry.list()[8].session).enabled, undefined);
+  assert.equal(runtime.ctx.loggerRecords.filter(record => record.level === 'warn').length, 1);
+  assert.match(runtime.ctx.loggerRecords.find(record => record.level === 'info').message, /2 个/);
+});
+
+test('team default sync never enables when the default is off and makes no writes without native services', async () => {
+  const runtime = fakeTeamRuntime(false, [
+    ['unselected', { state: { enabled: undefined, tasks: [] } }],
+    ['already-on', { state: { enabled: true, tasks: [] } }],
+  ]);
+  const guard = createTeamDefaultGuard(runtime.ctx);
+  assert.deepEqual(await guard.syncLive(), { applied: 0, failed: 0, unavailable: false });
+  assert.deepEqual(runtime.calls, []);
+  assert.equal(runtime.states.get(runtime.registry.list()[0].session).enabled, undefined);
+  assert.equal(runtime.states.get(runtime.registry.list()[1].session).enabled, true);
+
+  const noTeams = fakeContext(fakeEditor().editor, undefined);
+  assert.deepEqual(await createTeamDefaultGuard(noTeams).syncLive(true), { applied: 0, failed: 0, unavailable: true });
+});
+
+test('restored blank roots receive the team default during creation without overriding explicit choices', async () => {
+  const runtime = fakeTeamRuntime(true, [
+    ['restored-blank', { state: { enabled: undefined, tasks: [] } }],
+    ['restored-explicit-off', { state: { enabled: false, tasks: [] } }],
+    ['restored-explicit-on', { state: { enabled: true, tasks: [] } }],
+    ['restored-nonblank', { boundary: { openTurnStartSeq: 8, lastTurn: 2 } }],
+    ['restored-helper', { origin: 'subagent' }],
+  ]);
+  const guard = createTeamDefaultGuard(runtime.ctx);
+  const [blank, explicitOff, explicitOn, nonblank, helper] = runtime.registry.list();
+  const signal = new AbortController().signal;
+  for (const agent of [explicitOff, explicitOn, nonblank, helper]) await guard.onCreated({ agent, source: 'resume', signal });
+  assert.deepEqual(runtime.calls, []);
+  await guard.onCreated({ agent: blank, source: 'resume', signal });
+  assert.deepEqual(runtime.calls, [{ id: 'restored-blank', enabled: true, signal }]);
+  assert.equal(runtime.states.get(blank.session).enabled, true);
+
+  await guard.onCreated({ agent: explicitOff, source: 'startup' });
+  await guard.onCreated({ agent: blank, source: 'clear' });
+  await guard.onCreated({ agent: blank, source: 'compact' });
+  assert.equal(runtime.calls.length, 1);
+});
+
+test('restored blank roots stay untouched with the default off, and native write failures are logged not thrown', async () => {
+  const off = fakeTeamRuntime(false, [['blank', { state: { enabled: undefined, tasks: [] } }]]);
+  const offGuard = createTeamDefaultGuard(off.ctx);
+  await offGuard.onCreated({ agent: off.registry.list()[0], source: 'resume' });
+  await offGuard.onCreated({ agent: off.registry.list()[0], source: 'startup' });
+  assert.deepEqual(off.calls, []);
+  assert.equal(off.states.get(off.registry.list()[0].session).enabled, undefined);
+
+  const failing = fakeTeamRuntime(true, [['blank', { state: { enabled: undefined, tasks: [] }, fail: true }]]);
+  const failGuard = createTeamDefaultGuard(failing.ctx);
+  await assert.doesNotReject(() => failGuard.onCreated({ agent: failing.registry.list()[0], source: 'resume' }));
+  assert.equal(failing.calls.length, 1);
+  assert.equal(failing.states.get(failing.registry.list()[0].session).enabled, undefined);
+  assert.equal(failing.ctx.loggerRecords.at(-1).level, 'warn');
+  assert.match(failing.ctx.loggerRecords.at(-1).message, /native write refused for blank/);
+});
+
+test('saving the native default on synchronizes live blank roots through the update route', async () => {
+  const runtime = fakeTeamRuntime(false, [
+    ['live-blank', { state: { enabled: undefined, tasks: [] } }],
+    ['explicit-off', { state: { enabled: false, tasks: [] } }],
+    ['already-used', { boundary: { openTurnStartSeq: 1, lastTurn: 1 } }],
+  ]);
+  const [, updateRoute] = registeredRoutes(runtime.ctx);
+  const response = await request(updateRoute, jsonPost(JSON.stringify({ values: { defaultEnabled: true, maxTasks: 42 } })));
+  assert.equal(response.status, 200);
+  const payload = await body(response);
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.value.state.known.values, { defaultEnabled: true, maxTasks: 42 });
+  assert.deepEqual(runtime.calls.map(call => [call.id, call.enabled]), [['live-blank', true]]);
+  assert.equal(runtime.states.get(runtime.registry.list()[0].session).enabled, true);
+  assert.equal(runtime.states.get(runtime.registry.list()[1].session).enabled, false);
+  assert.equal(runtime.states.get(runtime.registry.list()[2].session).enabled, undefined);
+  assert.match(runtime.ctx.loggerRecords.at(-1).message, /1 个可复用/);
+});
+
+test('apply subscribes to restored agents and synchronizes existing live blanks at activation', async () => {
+  const runtime = fakeTeamRuntime(true, [['live-blank', { state: { enabled: undefined, tasks: [] } }]]);
+  apply(runtime.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(runtime.calls.map(call => [call.id, call.enabled]), [['live-blank', true]]);
+  assert.equal(typeof runtime.ctx.listeners.get('agent/created'), 'function');
+  const restored = runtime.addAgent('restored-later', { state: { enabled: undefined, tasks: [] } });
+  await runtime.ctx.listeners.get('agent/created')({ agent: restored, source: 'resume' });
+  assert.deepEqual(runtime.calls.map(call => [call.id, call.enabled]), [['live-blank', true], ['restored-later', true]]);
 });

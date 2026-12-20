@@ -12,10 +12,10 @@
 
 针对官方插件 `@deepseek-ai/dsh-agent-team`：
 
-- **默认启用**：决定之后新建的根对话是否自动开启原生智能体团队；已有对话保留自己的选择。
-- **最大并发任务数**：原生默认值 256，必须是大于 0 的整数；只限制同时运行的任务数，不保证创建同样多的成员。
+- **默认启用**：让新对话在第一次模型回复前就开启原生智能体团队。DSH 会把尚未发言的空白对话再次用于“新对话”，而原生默认值只在首次创建时写入；开启并保存后，配置工坊也会为当前存活及之后恢复的、没有任何已保存团队选择且尚未开始任何轮次的根对话补写原生团队模式。已有明确选择（包括手动关闭）和已开始的对话不会被改写。关闭默认值只停止自动开启，已经开启的空白对话保留原模式，可手动关闭。
+- **任务板最大任务数**（原生字段 `maxTasks`）：原生默认值 256，必须是大于 0 的整数。它限制一条根对话的任务板上最多保留多少个未删除任务，**不是**同时运行的团队成员数上限。
 - 只开放上述两个白名单字段，不读取或展示其他插件的密钥、令牌或完整配置。
-- 保存以当前原生配置为底稿。等待宿主实际编辑并重新读取成功后才显示成功；拒绝或失败会保留草稿并说明原因。
+- 保存以当前原生配置为底稿。等待宿主实际编辑并重新读取成功后才显示成功；拒绝或失败会保留草稿并说明原因。为空白对话补写默认值失败时不会把原生配置保存误报为失败，而会记录警告，仍可手动开启团队。
 
 ### 可选实验与进阶设置
 
@@ -41,6 +41,7 @@
 
 - 客户端通过 `settings.section` 插槽加入设置导航，使用预固定前缀的样式和宿主主题变量。
 - 宿主端使用原生 `configEditor.entries()` 查找白名单目标行，用 `configEditor.edit()` 以完整当前配置为底稿合并变更，由原生服务重载对应插件并校验。
+- 团队默认值的兼容层只观察原生生命周期：插件激活及保存已知设置后检查当前存活的根对话；监听到根对话恢复创建时，仅在默认值为开、对话仍为空白且没有任何已保存团队选择的情况下，调用原生 `agentTeams.setEnabled(agent, true)`。它不修改 DSH 安装文件、不直接写会话日志、不覆盖明确的关闭选择；这是对当前 DSH 复用行为的兼容处理，不等同于原生在复用瞬间应用默认值，原生升级后应重新验证。
 - 只新增本插件的同源 JSON 路由：读取状态、保存已知设置、保存单个实验卡片。有同源检查、`application/json` 要求、卡片/字段白名单、类型与范围校验、16 KiB 请求体上限、禁用缓存与 `nosniff`。
 - 不新增模型工具、命令或 MCP 服务。完整配置、其他插件设置和凭据不会发回浏览器。出于安全原因，历史索引路径、Node API 限制独立开关、搜索端点/密钥/速率限制等不在界面中显示或编辑。
 
@@ -54,7 +55,7 @@ node --check client.js
 node --test test/host.test.mjs test/client.test.mjs
 ```
 
-当前 `0.2.0` 的自动化套件共 **53 项**，覆盖宿主白名单、合并与配套字段、拒绝和读回失败、同源及请求限制、客户端校验、分组协议、错误映射、双语键、作用域主题 CSS 和包元数据。插件已在本机重新加载，宿主报告 `applied` 且无警告。
+当前 `0.2.1` 的自动化套件共 **59 项**，覆盖宿主白名单、合并与配套字段、拒绝和读回失败、同源及请求限制、团队默认值对存活空白对话与恢复对话的兼容同步及明确选择保护、客户端校验、分组协议、错误映射、双语键、作用域主题 CSS 和包元数据。宿主端已在本机重新加载；真实原生写入与界面显示仍以实际运行结果为准。
 
 **验证边界：**上述测试使用真实文本、HTTP 路由形状和模拟原生编辑器的宿主测试替身，未在测试中修改你的真实原生设置。当前环境未完成设置页的真人视觉验收或真实保存后的原生行为实测；发布前应在 DSH 中逐卡检查显示、保存、重启/重载后的效果。本 README 因此不把示意图或占位图当作实机截图。
 
@@ -68,10 +69,10 @@ Config Workbench adds a native settings page to DeepSeek Harness for a small, de
 
 For the official `@deepseek-ai/dsh-agent-team` plugin:
 
-- **Enable by default** — whether new root conversations start with native team collaboration; existing conversations keep their own choice.
-- **Maximum concurrent tasks** — native default 256, a whole number greater than 0 that bounds simultaneously running tasks, not a promise to create that many members.
+- **Enable by default** — start new conversations with native Agent Teams before the first model reply. DSH can reuse a blank conversation that has not started a turn, while the native default is only written at initial creation. When you save with this on, Config Workbench also fills in native team mode for currently live and later-restored root conversations that have no saved team choice and have not started any turn. Explicit choices, including a manual off, and conversations already underway are never overwritten. Turning the default off only stops automatic activation; blank conversations already on keep their mode until switched off manually.
+- **Maximum tasks on the board** (native `maxTasks`) — native default 256, a whole number greater than 0 that bounds how many non-deleted tasks a root conversation's task board can retain. It is **not** a cap on concurrently running team members.
 - Only those two allowlisted fields are exposed. Full rows, other plugins' configuration, and secrets never go back to the browser.
-- Saves start from current native config. Success is shown only after the awaited native edit and a successful read-back; refusals and failures keep your draft and show a reason.
+- Saves start from current native config. Success is shown only after the awaited native edit and a successful read-back; refusals and failures keep your draft and show a reason. A failure while filling in a blank conversation's team default is logged as a warning instead of misreporting the native configuration save as failed; you can still enable the team manually.
 
 ### Optional experimental and advanced settings
 
@@ -97,6 +98,7 @@ Built for DeepSeek Harness Desktop `0.3.0-rc.4`. This directory is a plain local
 
 - The browser half joins navigation through `settings.section`, with prefixed scoped styles and host theme variables.
 - The host finds allowlisted rows with native `configEditor.entries()` and merges changes over a copy of the complete current native config using `configEditor.edit()`. Native services validate and reload the corresponding plugin.
+- The team-default compatibility layer only observes native lifecycle. It checks live root conversations at plugin activation and after saving known settings, and watches restored roots being created. Only when the saved default is on, the root is still blank, and it has no saved team choice, it calls native `agentTeams.setEnabled(agent, true)`. It does not modify DSH installation files, write session logs directly, or overwrite an explicit off choice. This is a workaround for the current DSH reuse behavior, not equivalent to native apply-at-reuse; recheck it after upgrading DSH.
 - Only this plugin's same-origin JSON routes are added: read state, save known settings, and save one experimental card. They enforce same-origin requests, `application/json`, card/field allowlists, types and ranges, a 16 KiB body cap, no-store responses, and `nosniff`.
 - No model tools, commands, or MCP services are added. Complete config rows, other plugins' settings, and credentials are not returned to the browser. Index paths, the standalone Node API restriction switch, endpoints, keys, and rate limits are intentionally not displayed or editable.
 
@@ -110,7 +112,7 @@ node --check client.js
 node --test test/host.test.mjs test/client.test.mjs
 ```
 
-Release `0.2.0` has **53 automated tests** covering host allowlists, merge and companion-field rules, refusal and read-back failures, origin and request limits, client validation, grouped protocol, error mapping, bilingual keys, scoped theme CSS, and package metadata. The plugin was reloaded on this machine; the host reported `applied` with no warnings.
+Release `0.2.1` has **59 automated tests** covering host allowlists, merge and companion-field rules, refusal and read-back failures, origin and request limits, compatibility synchronization of live and restored blank conversations plus explicit-choice protection, client validation, grouped protocol, error mapping, bilingual keys, scoped theme CSS, and package metadata. The host half was reloaded on this machine; real native writes and visual rendering still depend on live verification.
 
 **Verification boundary:** the tests exercise real text, the HTTP route shape, and a host harness with a fake native editor; they do not change your real native settings. Live visual acceptance of the Settings page and real native behavior after a save were not completed in this environment. Before release, check each card's rendering, save, and post-reload behavior in DSH. For that reason this README does not present a mockup or placeholder as a live screenshot.
 

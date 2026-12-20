@@ -78,7 +78,7 @@ test('package files and exports cover each runtime asset', async () => {
   assert.equal(packageJson.exports['./locale/*.json'], './locale/*.json');
   assert.equal(packageJson.type, 'module');
   assert.equal(packageJson.private, undefined);
-  assert.equal(packageJson.version, '0.2.0');
+  assert.equal(packageJson.version, '0.2.1');
 });
 
 test('bundle patch only inserts this plugin and never overrides native config', async () => {
