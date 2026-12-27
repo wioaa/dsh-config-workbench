@@ -10,11 +10,24 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = await readFile(path.join(root, 'client.js'), 'utf8');
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 let definition;
-const ReactStub = { createElement() {}, useState() {}, useEffect() {}, Fragment: Symbol('Fragment') };
+const ReactStub = {
+  createElement(type, props, ...children) { return { type, props: props || {}, children }; },
+  useState() {},
+  useEffect() {},
+  Fragment: Symbol('Fragment'),
+};
+const appendedStyles = [];
 const sandbox = {
   window: { __ModuleLoader__: { load(value) { definition = value; } } },
   AbortController,
   fetch: (...args) => globalThis.fetch(...args),
+  console,
+  document: {
+    createElement() {
+      return { attributes: {}, textContent: '', setAttribute(name, value) { this.attributes[name] = value; }, remove() {} };
+    },
+    head: { appendChild(node) { appendedStyles.push(node); } },
+  },
 };
 vm.runInNewContext(source, sandbox, { filename: 'client.js' });
 const plugin = definition.factory(name => {
@@ -78,7 +91,7 @@ test('package files and exports cover each runtime asset', async () => {
   assert.equal(packageJson.exports['./locale/*.json'], './locale/*.json');
   assert.equal(packageJson.type, 'module');
   assert.equal(packageJson.private, undefined);
-  assert.equal(packageJson.version, '0.2.1');
+  assert.equal(packageJson.version, '0.2.2');
 });
 
 test('bundle patch only inserts this plugin and never overrides native config', async () => {
@@ -421,4 +434,285 @@ test('translator maps saved and advanced notices, warnings, and inline validatio
   assert.match(api.translator('en')('exp.web-search.count.invalid'), /1 through 50/);
   assert.match(api.translator('zh')('exp.history-search.hint'), /SQLite/);
   assert.match(api.translator('en')('exp.disclaimer'), /Experimental options/);
+});
+
+function createToolboxHarness() {
+  const slots = [];
+  const injectCalls = [];
+  const effects = [];
+  const locale = { current: 'zh' };
+  let disposed = false;
+  const ctx = {
+    locale: {
+      register(namespace, messages) {
+        assert.equal(namespace, 'dsh-config-workbench');
+        assert.equal(messages, api.MESSAGES);
+        return () => {};
+      },
+      bind(namespace) {
+        assert.equal(namespace, 'dsh-config-workbench');
+        return key => api.translator(locale.current)(key);
+      },
+    },
+    slots: {
+      inject(name, mount) {
+        injectCalls.push(name);
+        const disposeRegistration = mount();
+        return () => {
+          if (typeof disposeRegistration === 'function') disposeRegistration();
+        };
+      },
+      register(options, render) {
+        const registration = { options, render, active: true, disposeCalls: 0 };
+        slots.push(registration);
+        return () => {
+          registration.disposeCalls += 1;
+          registration.active = false;
+        };
+      },
+    },
+    effect(callback, label) {
+      const dispose = callback();
+      effects.push({ label, dispose });
+      return () => {
+        if (typeof dispose === 'function') dispose();
+      };
+    },
+  };
+  plugin.apply(ctx);
+  const toolboxEffect = effects.find(effect => effect.label === 'config-workbench:toolbox');
+  assert.ok(toolboxEffect, 'the toolbox registration must be owned by a ctx.effect');
+  return {
+    ctx,
+    slots,
+    activeSlots: () => slots.filter(registration => registration.active),
+    injectCalls,
+    effects,
+    locale,
+    registry: api.toolPanelRegistry(),
+    disposeTool() {
+      if (disposed) return;
+      disposed = true;
+      toolboxEffect.dispose();
+    },
+  };
+}
+
+test('toolbox registry: without a hub the workbench mounts its existing standalone settings section', t => {
+  const registry = api.toolPanelRegistry();
+  assert.equal(sandbox[api.TOOLBOX_REGISTRY_KEY], registry);
+  assert.equal(registry.version, 1);
+  assert.equal(registry.hasHub(), false);
+  const descriptor = Object.getOwnPropertyDescriptor(sandbox, api.TOOLBOX_REGISTRY_KEY);
+  assert.equal(descriptor.enumerable, false);
+  assert.equal(descriptor.writable, false);
+  assert.equal(descriptor.configurable, true);
+  const stylesBefore = appendedStyles.length;
+  const harness = createToolboxHarness();
+  t.after(() => harness.disposeTool());
+  assert.equal(appendedStyles.length, stylesBefore + 1);
+  assert.deepEqual(harness.effects.map(effect => effect.label), [
+    'config-workbench:dictionaries',
+    'config-workbench:styles',
+    'config-workbench:toolbox',
+  ]);
+  assert.deepEqual(harness.injectCalls, ['settings.section']);
+  assert.equal(harness.slots.length, 1);
+  const [registration] = harness.slots;
+  assert.equal(registration.active, true);
+  assert.equal(registration.options.name, 'settings.section');
+  assert.equal(registration.options.id, 'config-workbench');
+  assert.equal(registration.options.order, 65);
+  assert.equal(registration.options.locale, 'dsh-config-workbench');
+  assert.equal(registration.options.label(), '配置工坊');
+  harness.locale.current = 'en';
+  assert.equal(registration.options.label(), 'Config Workbench');
+  const standaloneElement = registration.render({ active: true, extra: 'kept' });
+  assert.equal(standaloneElement.type, api.ConfigWorkbenchPanel);
+  assert.equal(standaloneElement.props.ctx, harness.ctx);
+  assert.equal(standaloneElement.props.active, true);
+  assert.equal(standaloneElement.props.extra, 'kept');
+  assert.equal(standaloneElement.props.t('nav.label'), 'Config Workbench');
+  assert.deepEqual([...registry.getSnapshot()].map(entry => entry.id), ['config-workbench']);
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.order, 65);
+  assert.equal(typeof entry.label, 'function');
+  assert.equal(entry.label(), 'Config Workbench');
+  harness.locale.current = 'zh';
+  assert.equal(entry.label(), '配置工坊');
+  assert.equal(typeof entry.description, 'function');
+  assert.equal(entry.description(), api.MESSAGES.zh['page.lede']);
+  harness.locale.current = 'en';
+  assert.equal(entry.description(), api.MESSAGES.en['page.lede']);
+  assert.equal(entry.description(), api.translator('en')('page.lede'));
+  assert.equal(typeof entry.render, 'function');
+  assert.equal(typeof entry.standaloneDispose, 'function');
+  const hubElement = entry.render();
+  assert.equal(hubElement.type, api.ConfigWorkbenchPanel);
+  assert.equal(hubElement.props.ctx, harness.ctx);
+  assert.equal(hubElement.props.t('nav.label'), 'Config Workbench');
+  assert.deepEqual(Object.keys(hubElement.props).sort(), ['ctx', 't']);
+  harness.disposeTool();
+  assert.equal(registration.active, false);
+  assert.equal(registration.disposeCalls, 1);
+  assert.deepEqual([...registry.getSnapshot()], []);
+});
+
+test('toolbox registry: a hub active before the tool suppresses standalone mounting but can still render the panel', t => {
+  const registry = api.toolPanelRegistry();
+  assert.equal(registry.hasHub(), false);
+  const hubDispose = registry.registerHub('test-hub-before-tool');
+  t.after(hubDispose);
+  let notifications = 0;
+  const unsubscribe = registry.subscribe(() => { notifications += 1; });
+  t.after(unsubscribe);
+  const harness = createToolboxHarness();
+  t.after(() => harness.disposeTool());
+  assert.equal(notifications, 1);
+  assert.equal(registry.hasHub(), true);
+  assert.deepEqual(harness.injectCalls, []);
+  assert.equal(harness.slots.length, 0);
+  assert.equal(harness.activeSlots().length, 0);
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.id, 'config-workbench');
+  assert.equal(entry.standaloneDispose, null);
+  const element = entry.render();
+  assert.equal(element.type, api.ConfigWorkbenchPanel);
+  assert.equal(element.props.ctx, harness.ctx);
+  assert.equal(element.props.t('nav.label'), '配置工坊');
+  harness.disposeTool();
+  assert.equal(harness.injectCalls.length, 0);
+  hubDispose();
+  assert.equal(harness.injectCalls.length, 0);
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual([...registry.getSnapshot()], []);
+  assert.equal(registry.hasHub(), false);
+});
+
+test('toolbox registry: a hub registered after the tool disposes the old standalone section and rendering still works', t => {
+  const registry = api.toolPanelRegistry();
+  const harness = createToolboxHarness();
+  t.after(() => harness.disposeTool());
+  assert.deepEqual(harness.injectCalls, ['settings.section']);
+  assert.equal(harness.slots.length, 1);
+  const [standalone] = harness.slots;
+  assert.equal(standalone.active, true);
+  assert.equal(standalone.disposeCalls, 0);
+  const [entry] = registry.getSnapshot();
+  assert.equal(typeof entry.standaloneDispose, 'function');
+  const hubDispose = registry.registerHub('test-hub-after-tool');
+  t.after(hubDispose);
+  assert.equal(standalone.active, false);
+  assert.equal(standalone.disposeCalls, 1);
+  assert.deepEqual(harness.activeSlots(), []);
+  assert.equal(entry.standaloneDispose, null);
+  assert.equal(registry.getSnapshot().length, 1);
+  assert.equal(registry.hasHub(), true);
+  for (let render = 0; render < 2; render += 1) {
+    const element = entry.render();
+    assert.equal(element.type, api.ConfigWorkbenchPanel);
+    assert.equal(element.props.ctx, harness.ctx);
+    assert.equal(element.props.t('nav.label'), '配置工坊');
+    assert.deepEqual(Object.keys(element.props).sort(), ['ctx', 't']);
+  }
+  harness.locale.current = 'en';
+  assert.equal(entry.render().props.t('nav.label'), 'Config Workbench');
+  hubDispose();
+  assert.equal(registry.hasHub(), false);
+  assert.deepEqual(harness.injectCalls, ['settings.section', 'settings.section']);
+  assert.equal(harness.slots.length, 2);
+  assert.equal(harness.activeSlots().length, 1);
+  assert.equal(standalone.active, false);
+  assert.equal(standalone.disposeCalls, 1);
+  const restored = harness.activeSlots()[0];
+  assert.notEqual(restored, standalone);
+  assert.equal(restored.options.id, 'config-workbench');
+  assert.equal(restored.options.order, 65);
+  assert.equal(restored.render({ marker: 'slot-prop' }).props.marker, 'slot-prop');
+  assert.equal(typeof entry.standaloneDispose, 'function');
+  assert.equal(registry.getSnapshot()[0], entry);
+});
+
+test('toolbox registry: standalone is restored exactly once when the last hub unregisters', t => {
+  const registry = api.toolPanelRegistry();
+  const hubA = registry.registerHub('test-hub-a');
+  const hubB = registry.registerHub('test-hub-b');
+  t.after(() => {
+    hubA();
+    hubB();
+  });
+  const harness = createToolboxHarness();
+  t.after(() => harness.disposeTool());
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual(harness.injectCalls, []);
+  assert.equal(registry.getSnapshot().length, 1);
+  const [entry] = registry.getSnapshot();
+  assert.equal(entry.standaloneDispose, null);
+  hubA();
+  assert.equal(registry.hasHub(), true);
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual(harness.injectCalls, []);
+  assert.equal(entry.standaloneDispose, null);
+  hubB();
+  assert.equal(registry.hasHub(), false);
+  assert.deepEqual(harness.injectCalls, ['settings.section']);
+  assert.equal(harness.slots.length, 1);
+  assert.equal(harness.activeSlots().length, 1);
+  assert.equal(harness.slots[0].disposeCalls, 0);
+  assert.equal(typeof entry.standaloneDispose, 'function');
+  assert.equal(registry.getSnapshot()[0], entry);
+  hubB();
+  hubA();
+  assert.equal(harness.slots.length, 1);
+  assert.equal(harness.injectCalls.length, 1);
+  harness.disposeTool();
+  assert.equal(harness.activeSlots().length, 0);
+  assert.equal(harness.slots[0].disposeCalls, 1);
+  assert.deepEqual([...registry.getSnapshot()], []);
+});
+
+test('toolbox registry: disposing the tool removes standalone and never resurrects it later', t => {
+  const registry = api.toolPanelRegistry();
+  const standaloneHarness = createToolboxHarness();
+  const [firstRegistration] = standaloneHarness.slots;
+  assert.equal(standaloneHarness.activeSlots().length, 1);
+  standaloneHarness.disposeTool();
+  assert.equal(firstRegistration.active, false);
+  assert.equal(firstRegistration.disposeCalls, 1);
+  assert.deepEqual(standaloneHarness.activeSlots(), []);
+  assert.equal(registry.getSnapshot().length, 0);
+  const hubDispose = registry.registerHub('test-hub-after-tool-disposal');
+  t.after(hubDispose);
+  assert.equal(standaloneHarness.injectCalls.length, 1);
+  assert.equal(standaloneHarness.slots.length, 1);
+  hubDispose();
+  assert.equal(standaloneHarness.injectCalls.length, 1);
+  assert.equal(standaloneHarness.slots.length, 1);
+  const reapplied = createToolboxHarness();
+  t.after(() => reapplied.disposeTool());
+  assert.equal(reapplied.slots.length, 1);
+  assert.equal(reapplied.activeSlots().length, 1);
+  assert.equal(registry.getSnapshot().length, 1);
+  assert.equal(registry.getSnapshot()[0].id, 'config-workbench');
+});
+
+test('toolbox registry: disposing the tool while a hub is active leaves no pending standalone mount', t => {
+  const registry = api.toolPanelRegistry();
+  const hubDispose = registry.registerHub('test-hub-during-tool-disposal');
+  t.after(hubDispose);
+  const harness = createToolboxHarness();
+  t.after(() => harness.disposeTool());
+  const [entry] = registry.getSnapshot();
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual(harness.injectCalls, []);
+  assert.equal(entry.standaloneDispose, null);
+  harness.disposeTool();
+  assert.deepEqual([...registry.getSnapshot()], []);
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual(harness.injectCalls, []);
+  hubDispose();
+  assert.equal(registry.hasHub(), false);
+  assert.equal(harness.slots.length, 0);
+  assert.deepEqual(harness.injectCalls, []);
+  assert.deepEqual([...registry.getSnapshot()], []);
 });
