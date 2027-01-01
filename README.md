@@ -31,15 +31,15 @@
 
 ### 安装与使用
 
-面向 DeepSeek Harness Desktop `0.3.0-rc.4`。本目录是可直接安装的本地 DSH bundle：标准 `package.json`、`cordis.patch.yml`、静态 `client.js`、宿主入口、双语词典与图标；无运行时第三方依赖，也不需要构建。
+面向 DeepSeek Harness Desktop `0.3.0-rc.4`；`0.2.2` 的客户端面板已在 DSH `0.4.0-rc.1` 的「插件工具栏 → 配置工坊」中实机渲染。本目录是可直接安装的本地 DSH bundle：标准 `package.json`、`cordis.patch.yml`、静态 `client.js`、宿主入口、双语词典与图标；无运行时第三方依赖，也不需要构建。
 
 1. 在可用的 DSH 插件管理环境中，把本目录作为本地 bundle 安装并启用（entry id 为 `dsh-config-workbench`）。
-2. 打开 **设置 → 配置工坊**。已知设置修改后点击「保存更改」；实验卡先选新值，再点击该卡的「保存此项」。
+2. 打开 **设置 → 配置工坊**。已知设置修改后点击「保存更改」；实验卡先选新值，再点击该卡的「保存此项」。若已安装并启用 **Wioaa Toolbox**，同一面板会直接嵌入 **设置 → 插件工具栏 → 配置工坊**，不再单独列出；停用工具箱后自动恢复独立入口。
 3. 停用插件会移除设置页、样式、词典与路由，但**不会回滚已经写入的原生配置**。「还原」只回到最近读取或保存值，不是恢复默认值。Node 卡片可能覆盖部分配套字段，特殊手工组合需要自行备份恢复。
 
 ### 架构与安全边界
 
-- 客户端通过 `settings.section` 插槽加入设置导航，使用预固定前缀的样式和宿主主题变量。
+- 客户端通过共享工具栏注册表把面板交给 Wioaa Toolbox 嵌入；工具箱不存在或停用时，自行注册原生 `settings.section` 设置导航。样式使用预固定前缀和宿主主题变量。
 - 宿主端使用原生 `configEditor.entries()` 查找白名单目标行，用 `configEditor.edit()` 以完整当前配置为底稿合并变更，由原生服务重载对应插件并校验。
 - 团队默认值的兼容层只观察原生生命周期：插件激活及保存已知设置后检查当前存活的根对话；监听到根对话恢复创建时，仅在默认值为开、对话仍为空白且没有任何已保存团队选择的情况下，调用原生 `agentTeams.setEnabled(agent, true)`。它不修改 DSH 安装文件、不直接写会话日志、不覆盖明确的关闭选择；这是对当前 DSH 复用行为的兼容处理，不等同于原生在复用瞬间应用默认值，原生升级后应重新验证。
 - 只新增本插件的同源 JSON 路由：读取状态、保存已知设置、保存单个实验卡片。有同源检查、`application/json` 要求、卡片/字段白名单、类型与范围校验、16 KiB 请求体上限、禁用缓存与 `nosniff`。
@@ -55,9 +55,9 @@ node --check client.js
 node --test test/host.test.mjs test/client.test.mjs
 ```
 
-当前 `0.2.1` 的自动化套件共 **59 项**，覆盖宿主白名单、合并与配套字段、拒绝和读回失败、同源及请求限制、团队默认值对存活空白对话与恢复对话的兼容同步及明确选择保护、客户端校验、分组协议、错误映射、双语键、作用域主题 CSS 和包元数据。宿主端已在本机重新加载；真实原生写入与界面显示仍以实际运行结果为准。
+当前 `0.2.2` 的自动化套件共 **65 项**，覆盖宿主白名单、合并与配套字段、拒绝和读回失败、同源及请求限制、团队默认值对存活空白对话与恢复对话的兼容同步及明确选择保护、客户端校验、分组协议、独立入口与工具箱协作切换、错误映射、双语键、作用域主题 CSS 和包元数据。宿主端已在本机重新加载；面板已在 DSH `0.4.0-rc.1` 设置页的插件工具栏中实机渲染；真实原生写入仍以实际运行结果为准。
 
-**验证边界：**上述测试使用真实文本、HTTP 路由形状和模拟原生编辑器的宿主测试替身，未在测试中修改你的真实原生设置。当前环境未完成设置页的真人视觉验收或真实保存后的原生行为实测；发布前应在 DSH 中逐卡检查显示、保存、重启/重载后的效果。本 README 因此不把示意图或占位图当作实机截图。
+**验证边界：**上述测试使用真实文本、HTTP 路由形状和模拟原生编辑器的宿主测试替身，未在测试中修改你的真实原生设置。本次已在 DSH `0.4.0-rc.1` 中实机确认设置页工具栏里「配置工坊」页签的渲染；真实保存后的原生行为实测仍未完成，应在 DSH 中逐卡检查保存、重启/重载后的效果。本 README 因此不把示意图或占位图当作实机截图。
 
 许可证：[MIT](LICENSE)。
 
@@ -88,15 +88,15 @@ All three cards are optional allowlisted tuning, not a complete advanced editor.
 
 ### Install and use
 
-Built for DeepSeek Harness Desktop `0.3.0-rc.4`. This directory is a plain local DSH bundle: a standard `package.json`, `cordis.patch.yml`, static `client.js`, host entry, bilingual dictionaries, and icon. There are no runtime third-party dependencies and no build step.
+Built for DeepSeek Harness Desktop `0.3.0-rc.4`; release `0.2.2` adds Wioaa Toolbox embedding, and its panel has been rendered live on DSH `0.4.0-rc.1`. This directory is a plain local DSH bundle: a standard `package.json`, `cordis.patch.yml`, static `client.js`, host entry, bilingual dictionaries, and icon. There are no runtime third-party dependencies and no build step.
 
 1. In a DSH environment with Plugin Manager available, install and enable this directory as a local bundle (entry id `dsh-config-workbench`).
-2. Open **Settings → Config Workbench**. Change known settings and choose **Save changes**; on an experimental card select a value and choose **Save this option** for that card only.
+2. Open **Settings → Config Workbench**. Change known settings and choose **Save changes**; on an experimental card select a value and choose **Save this option** for that card only. If **Wioaa Toolbox** is installed and enabled, the same panel is embedded under **Settings → Plugin toolbar → Config Workbench** and no separate sidebar row is shown; disabling the toolbox restores the standalone entry automatically.
 3. Disabling removes the settings section, styles, dictionaries, and routes but **does not roll back native configuration already written**. **Reset** returns to the most recently read or saved value, not to factory defaults. A Node preset can overwrite companions; restore special hand-tuned combinations from your own backup.
 
 ### Architecture and security boundaries
 
-- The browser half joins navigation through `settings.section`, with prefixed scoped styles and host theme variables.
+- The browser half offers its panel through the shared Wioaa Toolbox registry when a hub is active; otherwise it registers navigation through native `settings.section`, with prefixed scoped styles and host theme variables.
 - The host finds allowlisted rows with native `configEditor.entries()` and merges changes over a copy of the complete current native config using `configEditor.edit()`. Native services validate and reload the corresponding plugin.
 - The team-default compatibility layer only observes native lifecycle. It checks live root conversations at plugin activation and after saving known settings, and watches restored roots being created. Only when the saved default is on, the root is still blank, and it has no saved team choice, it calls native `agentTeams.setEnabled(agent, true)`. It does not modify DSH installation files, write session logs directly, or overwrite an explicit off choice. This is a workaround for the current DSH reuse behavior, not equivalent to native apply-at-reuse; recheck it after upgrading DSH.
 - Only this plugin's same-origin JSON routes are added: read state, save known settings, and save one experimental card. They enforce same-origin requests, `application/json`, card/field allowlists, types and ranges, a 16 KiB body cap, no-store responses, and `nosniff`.
@@ -112,8 +112,8 @@ node --check client.js
 node --test test/host.test.mjs test/client.test.mjs
 ```
 
-Release `0.2.1` has **59 automated tests** covering host allowlists, merge and companion-field rules, refusal and read-back failures, origin and request limits, compatibility synchronization of live and restored blank conversations plus explicit-choice protection, client validation, grouped protocol, error mapping, bilingual keys, scoped theme CSS, and package metadata. The host half was reloaded on this machine; real native writes and visual rendering still depend on live verification.
+Release `0.2.2` has **65 automated tests** covering host allowlists, merge and companion-field rules, refusal and read-back failures, origin and request limits, compatibility synchronization of live and restored blank conversations plus explicit-choice protection, client validation, grouped protocol, standalone/toolbox cooperative switching, error mapping, bilingual keys, scoped theme CSS, and package metadata. The host half was reloaded on this machine, and the panel was rendered live in the DSH `0.4.0-rc.1` Settings plugin toolbar; real native writes still depend on live verification.
 
-**Verification boundary:** the tests exercise real text, the HTTP route shape, and a host harness with a fake native editor; they do not change your real native settings. Live visual acceptance of the Settings page and real native behavior after a save were not completed in this environment. Before release, check each card's rendering, save, and post-reload behavior in DSH. For that reason this README does not present a mockup or placeholder as a live screenshot.
+**Verification boundary:** the tests exercise real text, the HTTP route shape, and a host harness with a fake native editor; they do not change your real native settings. The Config Workbench tab was live-rendered inside the Settings plugin toolbar on DSH `0.4.0-rc.1`; real native behavior after a save was not exercised in this environment. Check each card's save and post-reload behavior in DSH. For that reason this README does not present a mockup or placeholder as a live screenshot.
 
 License: [MIT](LICENSE).
